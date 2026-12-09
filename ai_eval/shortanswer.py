@@ -4,6 +4,7 @@ import logging
 import hashlib
 import json
 
+from django.conf import settings
 from django.utils.translation import gettext_noop as _
 from web_fragments.fragment import Fragment
 from webob import Response
@@ -518,6 +519,16 @@ class ShortAnswerAIEvalXBlock(LearnerUploadMixin, AIEvalXBlock):
         """
         if not self.allow_reset:
             raise JsonHandlerError(403, "Reset is disabled.")
+        if getattr(settings, "USE_AI_EXTENSIONS", False):
+            ai_extensions = self.runtime.service(self, "ai_extensions")
+            if ai_extensions is None:
+                raise RuntimeError("USE_AI_EXTENSIONS is enabled, but the ai_extensions service is unavailable.")
+            ai_extensions.run_profile(
+                profile_id="xblock_base_profile",
+                user_input=None,
+                location_id=self.scope_ids.usage_id,
+                action="clear_session",
+            )
         self.thread_map = {}
         self.sessions.append([])
         self._discard_pending_uploads()

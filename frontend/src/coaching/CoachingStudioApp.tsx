@@ -79,7 +79,7 @@ const coachingSchema = Yup.object({
     .transform((value: unknown) => (value === null || value === undefined ? "" : value))
     .default(""),
   model: Yup.string().ensure()
-    .required("Model field is mandatory - please select one from the dropdown."),
+    .required("Model field is mandatory - please enter a model."),
   model_api_key: Yup.string().ensure(),
   model_api_url: Yup.string().ensure(),
   scenario_data: Yup.mixed()
@@ -776,26 +776,42 @@ function GeneralSection({
   return (
     <div className="coaching-studio-section-stack">
       <SectionCard>
-        <SelectField
-          fieldName="model"
-          metadata={{
-            ...fieldMetadata.model,
-            display_name: "Model",
-          }}
-          description="Choose the LLM (Large Launguage Model)."
-          value={values.model || ""}
-          errors={validationErrors.model}
-          onChange={(nextValue) => {
-            onChange("model", nextValue);
-          }}
-        />
+        {fieldMetadata.model?.choices?.length ? (
+          <SelectField
+            fieldName="model"
+            metadata={{
+              ...fieldMetadata.model,
+              display_name: "Model",
+            }}
+            description="Choose the LLM (Large Language Model)."
+            value={values.model || ""}
+            errors={validationErrors.model}
+            onChange={(nextValue) => {
+              onChange("model", nextValue);
+            }}
+          />
+        ) : (
+          <TextInputField
+            fieldName="model"
+            metadata={{
+              ...fieldMetadata.model,
+              display_name: "Model",
+            }}
+            description="Enter the LLM (Large Language Model)."
+            value={values.model || ""}
+            errors={validationErrors.model}
+            onChange={(nextValue) => {
+              onChange("model", nextValue);
+            }}
+          />
+        )}
         <TextInputField
           fieldName="model_api_key"
           metadata={{
             ...fieldMetadata.model_api_key,
             display_name: "API Key",
           }}
-          description="API key for the selected LLM. Leave blank if configured by your admin."
+          description="API key for the selected LLM."
           value={values.model_api_key || ""}
           errors={validationErrors.model_api_key}
           locked={isModelApiKeyLocked(values, lockMetadata)}

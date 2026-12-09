@@ -98,6 +98,29 @@ describe("ShortAnswerStudioApp", () => {
     expect(screen.getByRole("checkbox", { name: "Show Component Name" })).toBeInTheDocument();
   });
 
+  it("keeps the model dropdown when legacy choices are provided", () => {
+    render(<ShortAnswerStudioApp payload={makePayload()} />);
+
+    expect(screen.getByRole("combobox", { name: "AI Model" })).toBeInTheDocument();
+  });
+
+  it("accepts an arbitrary model ID when AI Extensions removes choices", async () => {
+    const user = userEvent.setup();
+    render(<ShortAnswerStudioApp payload={makePayload({}, {
+      field_metadata: {
+        ...FIELD_METADATA,
+        model: { display_name: "AI Model", choices: [] },
+      },
+    })} />);
+
+    const modelInput = screen.getByRole("textbox", { name: "AI Model" });
+    expect(modelInput.tagName).toBe("INPUT");
+    await user.clear(modelInput);
+    await user.type(modelInput, "openai/gpt-4.1-mini");
+
+    expect(modelInput).toHaveValue("openai/gpt-4.1-mini");
+  });
+
   it("saves the name edited in the heading", async () => {
     const fetchMock = mockSuccessfulSave();
     const user = userEvent.setup();

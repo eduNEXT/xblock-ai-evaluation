@@ -167,6 +167,34 @@ describe("StudioEditorLayout — editor integration", () => {
     jest.restoreAllMocks();
   });
 
+  it("keeps the Coding model dropdown when legacy choices are provided", () => {
+    renderEditor(<CodingStudioApp payload={codingPayload} runtime={makeRuntime()} />);
+
+    expect(screen.getByRole("combobox", { name: "AI model" })).toBeInTheDocument();
+  });
+
+  it("accepts an arbitrary Coding model ID when AI Extensions removes choices", async () => {
+    const user = userEvent.setup();
+    const payload = {
+      ...codingPayload,
+      meta: {
+        ...codingPayload.meta,
+        field_metadata: {
+          ...codingPayload.meta.field_metadata,
+          model: { display_name: "AI model", choices: [] },
+        },
+      },
+    };
+    renderEditor(<CodingStudioApp payload={payload} runtime={makeRuntime()} />);
+
+    const modelInput = screen.getByRole("textbox", { name: "AI model" });
+    expect(modelInput.tagName).toBe("INPUT");
+    await user.clear(modelInput);
+    await user.type(modelInput, "openai/gpt-4.1-mini");
+
+    expect(modelInput).toHaveValue("openai/gpt-4.1-mini");
+  });
+
   it("cancels Coding through the React layout", async () => {
     const user = userEvent.setup();
     const runtime = makeRuntime();

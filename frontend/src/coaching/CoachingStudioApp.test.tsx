@@ -40,6 +40,28 @@ describe("CoachingStudioApp attachment URL fields", () => {
     jest.restoreAllMocks();
   });
 
+  it("keeps the model dropdown when legacy choices are provided", () => {
+    const payload = makePayload();
+    payload.meta.field_metadata = {
+      model: { display_name: "Model", choices: [{ value: "gpt-4o", display_name: "gpt-4o" }] },
+    };
+    render(<CoachingStudioApp payload={payload} />);
+
+    expect(screen.getByDisplayValue("gpt-4o").tagName).toBe("SELECT");
+  });
+
+  it("accepts an arbitrary model ID when AI Extensions removes choices", async () => {
+    const user = userEvent.setup();
+    render(<CoachingStudioApp payload={makePayload()} />);
+
+    const modelInput = screen.getByDisplayValue("gpt-4o");
+    expect(modelInput.tagName).toBe("INPUT");
+    await user.clear(modelInput);
+    await user.type(modelInput, "openai/gpt-4.1-mini");
+
+    expect(modelInput).toHaveValue("openai/gpt-4.1-mini");
+  });
+
   it("renders the seeded workspace attachment URL", async () => {
     const user = userEvent.setup();
     render(<CoachingStudioApp payload={makePayload()} />);

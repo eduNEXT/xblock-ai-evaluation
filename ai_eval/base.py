@@ -11,6 +11,7 @@ from multiprocessing.dummy import Pool
 from xml.sax import saxutils
 
 import chardet
+from litellm import get_llm_provider
 from django.conf import settings
 from django.core.cache import cache
 from django.utils.text import slugify
@@ -26,7 +27,7 @@ from .compat import get_site_configuration_value, get_pdf_location_nav
 from .utils import DEFAULT_HTTP_TIMEOUT
 from .pdf_generator import generate_pdf, Metadata, CoachedData, CodingData, ShortAnswerData, Branding, Student, Info
 from .llm import get_llm_response, get_llm_service
-from .llm_services import DefaultLLMService
+from .llm_services import DefaultLLMService, _message_text
 from .supported_models import SupportedModels, model_maps, resolve_model
 
 
@@ -59,27 +60,20 @@ def attachment_xml(filename: str, contents: str, source: str) -> str:
 
 
 def _get_model_choices(block):
-    """
-    Return the dropdown entries for the `model` field.
+    """Return model choices for the legacy Studio editor."""
+    if getattr(settings, "USE_AI_EXTENSIONS", False):
+        return []
 
-    The service supplies the list: the default service returns the effective model
-    id per supported slot (the operator's ``<NAME>_MODEL`` override, else the code
-    default); a custom LLM service returns its own catalog. If a custom service
-    returns nothing we fall back to the effective defaults.
-    """
     # pylint: disable=protected-access
     available_models = []
 
     try:
         available_models = get_llm_service().get_available_models()
 
-        # Ensure we have models, fallback if empty (custom service returned nothing)
         if not available_models:
             logger.warning("Custom service returned empty models list, using defaults")
             available_models = block._effective_supported_models()
-            # Record a warning for Studio validation
             try:
-                # Cache a short-lived warning keyed by usage_id to be surfaced during validation
                 usage_id = getattr(getattr(block, "scope_ids", None), "usage_id", None)
                 if usage_id:
                     cache_key = f"ai_eval:models_warn:{usage_id}"
@@ -92,8 +86,7 @@ def _get_model_choices(block):
                         ),
                         timeout=120,
                     )
-            # pylint: disable=broad-exception-caught
-            except Exception:  # pragma: no cover - best-effort, avoid breaking dropdown population
+            except Exception:  # pragma: no cover  # pylint: disable=broad-exception-caught
                 pass
 
     except Exception as e:  # pylint: disable=broad-exception-caught
@@ -101,16 +94,13 @@ def _get_model_choices(block):
             f"Failed to populate model choices dynamically; falling back to default models. Error: {e}",
             exc_info=True,
         )
-        # Last-resort fallback must not touch site config (it may be what failed):
-        # use the static enum list so the dropdown always populates.
         available_models = SupportedModels.list()
 
-    PLACEHOLDER = {"display_name": "— Select a model —", "value": ""}
+    placeholder = {"display_name": "— Select a model —", "value": ""}
+    return [placeholder] + [{"display_name": m, "value": m} for m in available_models]
 
-    return [PLACEHOLDER] + [{"display_name": m, "value": m} for m in available_models]
 
-
-@XBlock.wants("settings", "user")
+@XBlock.wants("settings", "user", "ai_extensions")
 class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
     """
     Base class for Xblocks with AI evaluation
@@ -124,7 +114,7 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
     icon_class = "problem"
     model_api_key = String(
         display_name=_("Chosen model API Key"),
-        help=_("Enter the API Key of your chosen model. Not required if your administrator has set it globally."),
+        help=_("Enter the API Key of your chosen model."),
         default="",
         scope=Scope.settings,
     )
@@ -139,7 +129,7 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
     )
     model = String(
         display_name=_("AI model"),
-        help=_("Select the AI language model to use."),
+        help=_("Select or enter the AI language model to use."),
         scope=Scope.settings,
         default="",
         values_provider=_get_model_choices,
@@ -453,9 +443,9 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         return self._is_truthy(self._get_settings().get("USE_CUSTOM_LLM_SERVICE"))
 
     def should_lock_model_api_key_field(self, obj: Self = None) -> bool:
-        """
-        Lock model API key field when custom LLM service is enabled or key is globally provided.
-        """
+        """Lock the key field for legacy global config or a custom LLM service."""
+        if getattr(settings, "USE_AI_EXTENSIONS", False):
+            return False
         return bool(
             self._is_custom_llm_service_enabled()
             or self._get_site_or_global_config_value(
@@ -465,9 +455,9 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         )
 
     def _get_model_key_presence_map(self) -> dict[str, bool]:
-        """
-        Return a map of model name -> whether an API key is configured site/global.
-        """
+        """Return legacy model -> global API key presence metadata."""
+        if getattr(settings, "USE_AI_EXTENSIONS", False):
+            return {}
         models = list(self._effective_supported_models())
         if self.model and self.model not in models:
             models.append(self.model)
@@ -489,7 +479,10 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         Return Studio-side lock metadata for API key fields.
         """
         return {
-            "use_custom_llm_service": self._is_custom_llm_service_enabled(),
+            "use_custom_llm_service": (
+                False if getattr(settings, "USE_AI_EXTENSIONS", False)
+                else self._is_custom_llm_service_enabled()
+            ),
             "initial_model": self.model or "",
             "model_key_presence": self._get_model_key_presence_map(),
             "lock_model_api_key_initial": self.should_lock_model_api_key_field(),
@@ -595,6 +588,7 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         validation_errors: dict[str, list[str]] = {}
         validation_warnings: list[str] = []
         llm_service = get_llm_service()
+        use_ai_extensions = getattr(settings, "USE_AI_EXTENSIONS", False)
 
         use_custom_service = get_site_configuration_value("ai_eval", "USE_CUSTOM_LLM_SERVICE")
         if use_custom_service and llm_service and isinstance(llm_service, DefaultLLMService):
@@ -617,11 +611,15 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
             self._add_studio_validation_error(
                 validation_errors,
                 "model",
-                _("Model field is mandatory - please select one from the dropdown."),
+                _(
+                    "Model field is mandatory - please enter a model."
+                    if use_ai_extensions
+                    else "Model field is mandatory - please select one from the dropdown."
+                ),
             )
 
         if isinstance(llm_service, DefaultLLMService):
-            if not self.get_model_api_key(data):
+            if not use_ai_extensions and not self.get_model_api_key(data):
                 self._add_studio_validation_error(
                     validation_errors,
                     "model_api_key",
@@ -737,7 +735,7 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
 
     def validate_field_data(self, validation, data):
         """
-        Validate fields and populate model choices dynamically.
+        Validate Studio fields.
         """
         validation_errors, validation_warnings = self._collect_studio_validation_issues(data)
 
@@ -765,6 +763,45 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         """
         Call the shared LLM entrypoint and return only the response text.
         """
+        if getattr(settings, "USE_AI_EXTENSIONS", False):
+            ai_extensions = self.runtime.service(self, "ai_extensions")
+            if ai_extensions is None:
+                raise RuntimeError("USE_AI_EXTENSIONS is enabled, but the ai_extensions service is unavailable.")
+            prompt = next(
+                (_message_text(message) for message in messages if message.get("role") == "system"),
+                "",
+            )
+            user_input = next(
+                (_message_text(message) for message in reversed(messages) if message.get("role") == "user"),
+                "",
+            )
+            resolved_model = self.resolved_model
+            if "/" not in resolved_model:
+                provider = get_llm_provider(resolved_model)[1]
+                resolved_model = f"{provider}/{resolved_model}"
+            options = {"MODEL": resolved_model}
+            if api_key := self.model_api_key:
+                options["API_KEY"] = api_key
+            if api_url := self.get_model_api_url():
+                options["API_BASE"] = api_url
+
+            result = ai_extensions.run_profile(
+                profile_id="xblock_base_profile",
+                user_input=user_input,
+                content_patch={
+                    "processor_config": {
+                        "OpenEdXProcessor": {"function": "no_context"},
+                        "LLMProcessor": {
+                            "prompt": prompt,
+                            "stream": False,
+                            "options": options,
+                        },
+                    },
+                },
+                location_id=self.scope_ids.usage_id,
+            )
+            return result.get("response", "")
+
         prior_thread_id = None
         if tag:
             try:

@@ -391,6 +391,33 @@ def test_shortanswer_reset_allowed(shortanswer_block_data):
     assert not block.thread_map
 
 
+@pytest.mark.django_db
+def test_shortanswer_reset_clears_ai_extensions_session(shortanswer_block_data, settings):
+    """Restarting the chat clears the workflow session before local state."""
+    settings.USE_AI_EXTENSIONS = True
+    runtime = ToyRuntime()
+    ai_extensions = Mock()
+    ai_extensions.run_profile.return_value = {"response": "", "status": "session_cleared"}
+    runtime._services["ai_extensions"] = ai_extensions
+    block = ShortAnswerAIEvalXBlock(
+        runtime,
+        DictFieldData({**shortanswer_block_data, "allow_reset": True}),
+        learner_scope_ids("shortanswer"),
+    )
+    block.thread_map = {"provider:model:tag": "abc123"}
+
+    assert block.reset.__wrapped__(block, data={}) == {"remaining": {}}
+
+    ai_extensions.run_profile.assert_called_once_with(
+        profile_id="xblock_base_profile",
+        user_input=None,
+        location_id=block.scope_ids.usage_id,
+        action="clear_session",
+    )
+    assert block.sessions == [shortanswer_block_data["sessions"][0], []]
+    assert not block.thread_map
+
+
 def test_shortanswer_reset_forbidden(shortanswer_block_data):
     """Test the reset function when forbidden."""
     block = ShortAnswerAIEvalXBlock(ToyRuntime(), DictFieldData(shortanswer_block_data), None)
@@ -534,6 +561,20 @@ def test_shortanswer_block_studio_view(shortanswer_block_data):
             "value": SupportedModels.GPT4O.value,
         },
     ]
+
+
+def test_shortanswer_studio_view_ai_extensions_uses_free_text_model(shortanswer_block_data, settings):
+    """The AI Extensions editor should accept a model instead of fetching choices."""
+    settings.USE_AI_EXTENSIONS = True
+    block = ShortAnswerAIEvalXBlock(ToyRuntime(), DictFieldData(shortanswer_block_data), None)
+
+    with patch("ai_eval.base.get_llm_service") as llm_service:
+        with patch("ai_eval.base.get_site_configuration_value", return_value=None):
+            with patch.object(block.runtime, "handler_url", side_effect=_mock_handler_url):
+                frag = block.studio_view()
+
+    assert frag.json_init_args["meta"]["field_metadata"]["model"]["choices"] == []
+    llm_service.return_value.get_available_models.assert_not_called()
 
 
 def test_coach_block_student_view(coach_block_data):
@@ -1243,8 +1284,9 @@ def test_coach_get_character_response_ignores_empty_blacklist_entries(
     mock_get_llm.assert_called_once()
 
 
-def test_shortanswer_studio_submit_success(shortanswer_block_data):
-    """React Studio saves should persist fields and return the shared response shape."""
+def test_shortanswer_studio_submit_accepts_free_text_model(shortanswer_block_data, settings):
+    """The flagged editor saves a free-text model without requiring an API key."""
+    settings.USE_AI_EXTENSIONS = True
     block = ShortAnswerAIEvalXBlock(ToyRuntime(), DictFieldData(shortanswer_block_data), None)
     block._get_attachments = Mock(return_value=[])
     mock_service = Mock()
@@ -1258,8 +1300,8 @@ def test_shortanswer_studio_submit_success(shortanswer_block_data):
                     "display_name": "Updated title",
                     "show_display_name": False,
                     "background_theme": "default",
-                    "model": SupportedModels.GPT4O.value,
-                    "model_api_key": "updated-key",
+                    "model": "openai/gpt-4.1-mini",
+                    "model_api_key": "",
                     "model_api_url": "",
                     "question": "Updated question",
                     "evaluation_prompt": "Updated prompt",
@@ -1280,6 +1322,7 @@ def test_shortanswer_studio_submit_success(shortanswer_block_data):
     assert response["validation_errors"] == {}
     assert response["validation_warnings"] == []
     assert block.display_name == "Updated title"
+    assert block.model == "openai/gpt-4.1-mini"
     assert block.question == "Updated question"
     assert block.max_responses == 4
     assert block.allow_reset is True
@@ -2199,6 +2242,18 @@ def test_studio_lock_payload_keeps_model_api_key_unlocked_without_config(ai_eval
         assert payload["model_key_presence"][SupportedModels.GPT4O.value] is False
 
 
+def test_ai_extensions_does_not_lock_model_api_key_for_global_key(ai_eval_block, settings):
+    """The flagged editor leaves the optional Studio key editable."""
+    settings.USE_AI_EXTENSIONS = True
+    ai_eval_block._get_settings = Mock(return_value={})
+    with patch("ai_eval.base.get_site_configuration_value", return_value=True):
+        payload = ai_eval_block._studio_lock_metadata()
+
+    assert payload["use_custom_llm_service"] is False
+    assert payload["lock_model_api_key_initial"] is False
+    assert payload["model_key_presence"] == {}
+
+
 def test_should_lock_judge0_api_key_field_when_backend_has_judge0_key(coding_block_data):
     """Judge0 field should lock when runtime settings provide judge0 backend key."""
     block = CodingAIEvalXBlock(ToyRuntime(), DictFieldData(coding_block_data), None)
@@ -2328,6 +2383,104 @@ def test_resolved_model_maps_legacy_value(shortanswer_block_data):
     )
     assert legacy.resolved_model == SupportedModels.CLAUDE_SONNET.value
     assert current.resolved_model == SupportedModels.CLAUDE_SONNET.value
+
+
+def test_get_llm_response_uses_ai_extensions(shortanswer_block_data, settings):
+    """The opt-in flag runs the shared profile with block config and a session location."""
+    settings.USE_AI_EXTENSIONS = True
+    runtime = ToyRuntime()
+    ai_extensions = Mock()
+    ai_extensions.run_profile.return_value = {
+        "response": "from ai extensions",
+        "status": "completed",
+    }
+    runtime._services["ai_extensions"] = ai_extensions
+    block = ShortAnswerAIEvalXBlock(
+        runtime,
+        DictFieldData(shortanswer_block_data),
+        learner_scope_ids("shortanswer"),
+    )
+    messages = [
+        {"role": "system", "content": "Evaluate this answer"},
+        {"role": "user", "content": "My answer"},
+    ]
+
+    with patch("ai_eval.base.get_llm_response") as direct_llm:
+        response = block.get_llm_response(messages)
+
+    assert response == "from ai extensions"
+    ai_extensions.run_profile.assert_called_once_with(
+        profile_id="xblock_base_profile",
+        user_input="My answer",
+        content_patch={
+            "processor_config": {
+                "OpenEdXProcessor": {"function": "no_context"},
+                "LLMProcessor": {
+                    "prompt": "Evaluate this answer",
+                    "stream": False,
+                    "options": {
+                        "MODEL": "openai/gpt-4o",
+                        "API_KEY": "test-key",
+                    },
+                },
+            },
+        },
+        location_id=block.scope_ids.usage_id,
+    )
+    ai_extensions.get_response.assert_not_called()
+    direct_llm.assert_not_called()
+
+
+def test_get_llm_response_ai_extensions_ignores_settings_api_key(shortanswer_block_data, settings):
+    """Only an explicitly entered Studio key may be sent to the workflow."""
+    settings.USE_AI_EXTENSIONS = True
+    runtime = ToyRuntime()
+    ai_extensions = Mock()
+    ai_extensions.run_profile.return_value = {"response": "ok", "status": "completed"}
+    runtime._services["ai_extensions"] = ai_extensions
+    block = ShortAnswerAIEvalXBlock(
+        runtime,
+        DictFieldData({**shortanswer_block_data, "model_api_key": ""}),
+        learner_scope_ids("shortanswer"),
+    )
+
+    with patch.object(block, "get_model_api_key", return_value="settings-key") as configured_key:
+        response = block.get_llm_response([{"role": "user", "content": "My answer"}])
+
+    assert response == "ok"
+    configured_key.assert_not_called()
+    options = ai_extensions.run_profile.call_args.kwargs["content_patch"]["processor_config"]["LLMProcessor"]["options"]
+    assert options == {"MODEL": "openai/gpt-4o"}
+
+
+def test_get_llm_response_ai_extensions_disabled_by_default(shortanswer_block_data, settings):
+    """The existing provider path remains in use unless the flag is explicitly enabled."""
+    settings.USE_AI_EXTENSIONS = False
+    runtime = ToyRuntime()
+    ai_extensions = Mock()
+    runtime._services["ai_extensions"] = ai_extensions
+    block = ShortAnswerAIEvalXBlock(runtime, DictFieldData(shortanswer_block_data), None)
+
+    with patch("ai_eval.base.get_llm_response", return_value=("direct response", None)) as direct_llm:
+        response = block.get_llm_response([{"role": "user", "content": "My answer"}])
+
+    assert response == "direct response"
+    direct_llm.assert_called_once()
+    ai_extensions.run_profile.assert_not_called()
+
+
+def test_get_llm_response_requires_ai_extensions_when_enabled(shortanswer_block_data, settings):
+    """An enabled but unavailable service fails without falling back to a direct provider."""
+    settings.USE_AI_EXTENSIONS = True
+    runtime = ToyRuntime()
+    runtime._services["ai_extensions"] = None
+    block = ShortAnswerAIEvalXBlock(runtime, DictFieldData(shortanswer_block_data), None)
+
+    with patch("ai_eval.base.get_llm_response") as direct_llm, \
+            pytest.raises(RuntimeError, match="ai_extensions service is unavailable"):
+        block.get_llm_response([{"role": "user", "content": "My answer"}])
+
+    direct_llm.assert_not_called()
 
 
 def test_get_llm_response_calls_provider_with_resolved_model(shortanswer_block_data):

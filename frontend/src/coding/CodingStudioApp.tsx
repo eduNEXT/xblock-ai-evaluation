@@ -33,7 +33,7 @@ const codingSchema = Yup.object({
   judge0_api_key: Yup.string().ensure(),
   language: Yup.string().ensure(),
   model: Yup.string().ensure()
-    .required("Model field is mandatory - please select one from the dropdown."),
+    .required("Model field is mandatory - please enter a model."),
   model_api_key: Yup.string().ensure(),
   model_api_url: Yup.string().ensure(),
   question: Yup.string().ensure()
@@ -82,19 +82,29 @@ function CodingSettingsForm({
 
       <Form.Group controlId="xb-field-edit-model" isInvalid={Boolean(validationErrors.model)}>
         <Form.Label>{fieldMetadata.model?.display_name || "model"}</Form.Label>
-        <Form.Control
-          as="select"
-          value={values.model || ""}
-          onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
-            onChange("model", event.target.value);
-          }}
-        >
-          {modelChoices.map((choice, index) => (
-            <option key={String(index)} value={choice.value || ""}>
-              {choice.display_name || choice.value || ""}
-            </option>
-          ))}
-        </Form.Control>
+        {modelChoices.length ? (
+          <Form.Control
+            as="select"
+            value={values.model || ""}
+            onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
+              onChange("model", event.target.value);
+            }}
+          >
+            {modelChoices.map((choice, index) => (
+              <option key={String(index)} value={choice.value || ""}>
+                {choice.display_name || choice.value || ""}
+              </option>
+            ))}
+          </Form.Control>
+        ) : (
+          <Form.Control
+            type="text"
+            value={values.model || ""}
+            onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+              onChange("model", event.target.value);
+            }}
+          />
+        )}
         <FieldErrors errors={validationErrors.model} />
         <FieldHelp metadata={fieldMetadata.model} />
       </Form.Group>
