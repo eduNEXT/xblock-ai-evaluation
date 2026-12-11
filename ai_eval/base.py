@@ -759,14 +759,45 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         """
         return self._resolve_model(self.model)
 
+    def _get_ai_extensions_service(self):
+        """Return the ``ai_extensions`` runtime service or fail with a clear error."""
+        ai_extensions = self.runtime.service(self, "ai_extensions")
+        if ai_extensions is None:
+            raise RuntimeError("USE_AI_EXTENSIONS is enabled, but the ai_extensions service is unavailable.")
+        return ai_extensions
+
+    def _ai_extensions_spec(self, prompt=""):
+        """Profile definition ai-extensions runs in memory: a threaded chat with this block's model and prompt."""
+        resolved_model = self.resolved_model
+        if "/" not in resolved_model:
+            provider = get_llm_provider(resolved_model)[1]
+            resolved_model = f"{provider}/{resolved_model}"
+        options = {"MODEL": resolved_model}
+        if api_key := self.model_api_key:
+            options["API_KEY"] = api_key
+        if api_url := self.get_model_api_url():
+            options["API_BASE"] = api_url
+        return {
+            "orchestrator_class": "ThreadedLLMResponse",
+            "processor_config": {
+                "LLMProcessor": {
+                    "function": "chat_with_context",
+                    "provider": "default",
+                    "prompt": prompt,
+                    "stream": False,
+                    "options": options,
+                },
+            },
+            # Required by the profile schema; XBlocks render their own UI.
+            "actuator_config": {"UIComponents": {"request": {}, "response": {}}},
+            "schema_version": "1.0",
+        }
+
     def get_llm_response(self, messages, tag: str | None = None):
         """
         Call the shared LLM entrypoint and return only the response text.
         """
         if getattr(settings, "USE_AI_EXTENSIONS", False):
-            ai_extensions = self.runtime.service(self, "ai_extensions")
-            if ai_extensions is None:
-                raise RuntimeError("USE_AI_EXTENSIONS is enabled, but the ai_extensions service is unavailable.")
             prompt = next(
                 (_message_text(message) for message in messages if message.get("role") == "system"),
                 "",
@@ -775,31 +806,16 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
                 (_message_text(message) for message in reversed(messages) if message.get("role") == "user"),
                 "",
             )
-            resolved_model = self.resolved_model
-            if "/" not in resolved_model:
-                provider = get_llm_provider(resolved_model)[1]
-                resolved_model = f"{provider}/{resolved_model}"
-            options = {"MODEL": resolved_model}
-            if api_key := self.model_api_key:
-                options["API_KEY"] = api_key
-            if api_url := self.get_model_api_url():
-                options["API_BASE"] = api_url
-
-            result = ai_extensions.run_profile(
-                profile_id="xblock_base_profile",
-                user_input=user_input,
-                content_patch={
-                    "processor_config": {
-                        "OpenEdXProcessor": {"function": "no_context"},
-                        "LLMProcessor": {
-                            "prompt": prompt,
-                            "stream": False,
-                            "options": options,
-                        },
-                    },
-                },
+            # thread_map keeps the ai-extensions session per tag, so each conversation resumes its own history.
+            session_id = (self.thread_map or {}).get(tag) if tag else None
+            result = self._get_ai_extensions_service().run_profile(
+                self._ai_extensions_spec(prompt),
+                user_input,
                 location_id=self.scope_ids.usage_id,
+                session_id=session_id,
             )
+            if tag and result.get("session_id"):
+                self.thread_map = {**(self.thread_map or {}), tag: result["session_id"]}
             return result.get("response", "")
 
         prior_thread_id = None

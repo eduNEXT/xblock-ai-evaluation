@@ -392,12 +392,11 @@ def test_shortanswer_reset_allowed(shortanswer_block_data):
 
 
 @pytest.mark.django_db
-def test_shortanswer_reset_clears_ai_extensions_session(shortanswer_block_data, settings):
-    """Restarting the chat clears the workflow session before local state."""
+def test_shortanswer_reset_starts_new_ai_extensions_sessions(shortanswer_block_data, settings):
+    """Restarting the chat forgets the session ids without deleting the saved sessions."""
     settings.USE_AI_EXTENSIONS = True
     runtime = ToyRuntime()
     ai_extensions = Mock()
-    ai_extensions.run_profile.return_value = {"response": "", "status": "session_cleared"}
     runtime._services["ai_extensions"] = ai_extensions
     block = ShortAnswerAIEvalXBlock(
         runtime,
@@ -408,12 +407,7 @@ def test_shortanswer_reset_clears_ai_extensions_session(shortanswer_block_data, 
 
     assert block.reset.__wrapped__(block, data={}) == {"remaining": {}}
 
-    ai_extensions.run_profile.assert_called_once_with(
-        profile_id="xblock_base_profile",
-        user_input=None,
-        location_id=block.scope_ids.usage_id,
-        action="clear_session",
-    )
+    ai_extensions.run_profile.assert_not_called()
     assert block.sessions == [shortanswer_block_data["sessions"][0], []]
     assert not block.thread_map
 
@@ -2410,12 +2404,13 @@ def test_get_llm_response_uses_ai_extensions(shortanswer_block_data, settings):
 
     assert response == "from ai extensions"
     ai_extensions.run_profile.assert_called_once_with(
-        profile_id="xblock_base_profile",
-        user_input="My answer",
-        content_patch={
+        {
+            "orchestrator_class": "ThreadedLLMResponse",
             "processor_config": {
                 "OpenEdXProcessor": {"function": "no_context"},
                 "LLMProcessor": {
+                    "function": "chat_with_context",
+                    "provider": "default",
                     "prompt": "Evaluate this answer",
                     "stream": False,
                     "options": {
@@ -2423,11 +2418,15 @@ def test_get_llm_response_uses_ai_extensions(shortanswer_block_data, settings):
                         "API_KEY": "test-key",
                     },
                 },
+                "SubmissionProcessor": {"function": "get_chat_history"},
             },
+            "actuator_config": {"UIComponents": {"request": {}, "response": {}}},
+            "schema_version": "1.0",
         },
+        "My answer",
         location_id=block.scope_ids.usage_id,
+        session_id=None,
     )
-    ai_extensions.get_response.assert_not_called()
     direct_llm.assert_not_called()
 
 
@@ -2449,8 +2448,27 @@ def test_get_llm_response_ai_extensions_ignores_settings_api_key(shortanswer_blo
 
     assert response == "ok"
     configured_key.assert_not_called()
-    options = ai_extensions.run_profile.call_args.kwargs["content_patch"]["processor_config"]["LLMProcessor"]["options"]
-    assert options == {"MODEL": "openai/gpt-4o"}
+    spec = ai_extensions.run_profile.call_args.args[0]
+    assert spec["processor_config"]["LLMProcessor"]["options"] == {"MODEL": "openai/gpt-4o"}
+
+
+def test_get_llm_response_ai_extensions_resumes_session_per_tag(shortanswer_block_data, settings):
+    """The session id returned for a tag is sent back on the next call with that tag."""
+    settings.USE_AI_EXTENSIONS = True
+    runtime = ToyRuntime()
+    ai_extensions = Mock()
+    ai_extensions.run_profile.return_value = {"response": "ok", "status": "completed", "session_id": "s-1"}
+    runtime._services["ai_extensions"] = ai_extensions
+    block = ShortAnswerAIEvalXBlock(runtime, DictFieldData(shortanswer_block_data), learner_scope_ids("shortanswer"))
+    messages = [{"role": "user", "content": "My answer"}]
+
+    block.get_llm_response(messages, tag="t1")
+    block.get_llm_response(messages, tag="t1")
+    block.get_llm_response(messages, tag="t2")
+
+    sent = [call.kwargs["session_id"] for call in ai_extensions.run_profile.call_args_list]
+    assert sent == [None, "s-1", None]
+    assert block.thread_map["t1"] == "s-1"
 
 
 def test_get_llm_response_ai_extensions_disabled_by_default(shortanswer_block_data, settings):
