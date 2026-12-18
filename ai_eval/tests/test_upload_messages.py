@@ -120,7 +120,7 @@ def test_get_response_rejects_files_another_request_is_sending():
     request = {"user_input": "see attached", "upload_ids": [str(upload.upload_id)]}
     second_send_errors = []
 
-    def answer_after_second_send(_messages, tag=None):  # pylint: disable=unused-argument
+    def answer_after_second_send(_messages, tag=None, scored=False):  # pylint: disable=unused-argument
         with pytest.raises(JsonHandlerError) as error:
             block.get_response.__wrapped__(block, request)
         second_send_errors.append(error.value.get_response().json["code"])

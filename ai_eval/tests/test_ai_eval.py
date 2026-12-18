@@ -23,7 +23,7 @@ from ai_eval import (
     CoachAIEvalXBlock,
     ShortAnswerAIEvalXBlock,
 )
-from ai_eval.base import AIEvalXBlock
+from ai_eval.base import AI_EXTENSIONS_RESPONSE_FORMAT, AI_EXTENSIONS_STANDALONE_PROMPT, AIEvalXBlock
 from ai_eval.supported_models import SupportedModels, resolve_model
 from ai_eval.llm_services import CustomLLMService
 from ai_eval.backends.factory import BackendFactory
@@ -1182,7 +1182,7 @@ def test_coach_get_evaluator_response_includes_blacklist_instruction(
 
     captured_messages = {}
 
-    def _capture_messages(messages, tag=None):
+    def _capture_messages(messages, tag=None, scored=False):  # pylint: disable=unused-argument
         captured_messages["tag"] = tag
         captured_messages["messages"] = list(messages)
         return "# Evaluation Report"
@@ -1261,6 +1261,7 @@ def test_shortanswer_studio_submit_success(shortanswer_block_data):
                     "model": SupportedModels.GPT4O.value,
                     "model_api_key": "updated-key",
                     "model_api_url": "",
+                    "ai_profile": "",
                     "question": "Updated question",
                     "evaluation_prompt": "Updated prompt",
                     "max_responses": "4",
@@ -1305,6 +1306,7 @@ def test_shortanswer_studio_submit_validation_errors(shortanswer_block_data):
                     "model": SupportedModels.GPT4O.value,
                     "model_api_key": "updated-key",
                     "model_api_url": "",
+                    "ai_profile": "",
                     "question": "",
                     "evaluation_prompt": "Updated prompt",
                     "max_responses": "0",
@@ -1388,6 +1390,7 @@ def test_shortanswer_studio_submit_allows_warnings(shortanswer_block_data):
                     "model": SupportedModels.GPT4O.value,
                     "model_api_key": "updated-key",
                     "model_api_url": "",
+                    "ai_profile": "",
                     "question": "Updated question",
                     "evaluation_prompt": "Updated prompt",
                     "max_responses": "4",
@@ -1424,6 +1427,7 @@ def test_coding_studio_submit_success(coding_block_data):
                     "model": SupportedModels.GPT4O.value,
                     "model_api_key": "updated-key",
                     "model_api_url": "",
+                    "ai_profile": "",
                     "question": "Updated question",
                     "evaluation_prompt": "Updated prompt",
                     "judge0_api_key": "updated-judge0-key",
@@ -1459,6 +1463,7 @@ def test_coding_studio_submit_validation_errors(coding_block_data):
                     "model": SupportedModels.GPT4O.value,
                     "model_api_key": "updated-key",
                     "model_api_url": "",
+                    "ai_profile": "",
                     "question": "",
                     "evaluation_prompt": "Updated prompt",
                     "judge0_api_key": "",
@@ -1526,6 +1531,7 @@ def test_coding_studio_submit_allows_warnings(coding_block_data):
                     "model": SupportedModels.GPT4O.value,
                     "model_api_key": "updated-key",
                     "model_api_url": "",
+                    "ai_profile": "",
                     "question": "Updated question",
                     "evaluation_prompt": "Updated prompt",
                     "judge0_api_key": "updated-judge0-key",
@@ -1700,7 +1706,7 @@ def test_coach_evaluator_prompt_sees_all_attachments(
 
     captured = {}
 
-    def _capture(messages, tag=None):  # pylint: disable=unused-argument
+    def _capture(messages, tag=None, scored=False):  # pylint: disable=unused-argument
         captured["prompt"] = _system_prompt(messages)
         return "# Evaluation Report"
 
@@ -2581,3 +2587,253 @@ def test_student_view_data(block_class, fixture_name, content_type, request):
 
     assert result["content_type"] == content_type
     assert result == block.index_dictionary()
+
+
+def _ai_extensions_block(shortanswer_block_data, **fields):
+    """Return a short answer block wired to a mocked ``ai_extensions.v1`` service."""
+    runtime = ToyRuntime()
+    service = Mock()
+    service.get_profiles.return_value = [{
+        "slug": "tutor",
+        "description": "",
+        "config": {"processor_config": {"LLMProcessor": {"provider": "default", "prompt_template": "tutor-prompt"}}},
+    }]
+    service.run_config.return_value = {
+        "result": {"response": '{"text": "from profile", "score": 7}', "status": "completed"},
+        "session_key": "single:k-1",
+        "session_id": "1",
+    }
+    runtime._services["ai_extensions.v1"] = service
+    block = ShortAnswerAIEvalXBlock(
+        runtime,
+        DictFieldData({**shortanswer_block_data, "ai_profile": "tutor", **fields}),
+        learner_scope_ids("shortanswer"),
+    )
+    return block, service
+
+
+def test_ai_extensions_runs_selected_profile_per_tag(shortanswer_block_data, settings):
+    """The chosen profile runs with the block's prompt in place of its own; the session key resumes each tag."""
+    settings.USE_AI_EXTENSIONS = True
+    block, service = _ai_extensions_block(shortanswer_block_data, model_api_key="studio-key")
+    first = [{"role": "system", "content": "Evaluate"}, {"role": "user", "content": "One"}]
+    second = [*first, {"role": "assistant", "content": "Reply"}, {"role": "user", "content": "Two"}]
+    config = {
+        "orchestrator_class": "ThreadedLLMResponse",
+        "processor_config": {"LLMProcessor": {
+            "provider": "default",
+            "prompt": "Evaluate",
+            "function": "chat_with_context",
+            "stream": False,
+            "options": {"text": {"format": AI_EXTENSIONS_RESPONSE_FORMAT}},
+        }},
+    }
+    standalone = {
+        "orchestrator_class": "DirectLLMResponse",
+        "processor_config": {"LLMProcessor": {
+            "provider": "default",
+            "prompt": AI_EXTENSIONS_STANDALONE_PROMPT,
+            "function": "call_with_custom_prompt",
+            "stream": False,
+        }},
+    }
+
+    with patch("ai_eval.base.get_llm_response") as direct_llm:
+        assert block.get_llm_response(first, tag="t1", scored=True) == "from profile\n\n**Score:** 7/10"
+        block.get_llm_response(second, tag="t1", scored=True)
+        # Without a tag the call stands alone: the prompt goes in the input, and the answer is not parsed.
+        assert block.get_llm_response(first) == '{"text": "from profile", "score": 7}'
+
+    # Only the newest user message goes out: the session already holds the earlier turns.
+    assert [(c.args, c.kwargs) for c in service.run_config.call_args_list] == [
+        ((config, "One"), {"session_key": None, "base_profile": "tutor"}),
+        ((config, "Two"), {"session_key": "single:k-1", "base_profile": "tutor"}),
+        ((standalone, "Evaluate\n\nOne"), {"session_key": None, "base_profile": "tutor"}),
+    ]
+    assert block.thread_map == {"t1": "single:k-1"}
+    service.run_profile.assert_not_called()
+    direct_llm.assert_not_called()
+
+
+def test_ai_extensions_shows_plain_text_answer(shortanswer_block_data, settings):
+    """An answer that is not the text+score JSON is shown as it came."""
+    settings.USE_AI_EXTENSIONS = True
+    block, service = _ai_extensions_block(shortanswer_block_data)
+    service.run_config.return_value = {"result": {"response": "plain"}}
+
+    assert block.get_llm_response([{"role": "user", "content": "Hi"}]) == "plain"
+
+
+def test_ai_extensions_unknown_profile_fails(shortanswer_block_data, settings):
+    """A slug the service no longer lists fails clearly instead of running something else."""
+    settings.USE_AI_EXTENSIONS = True
+    block, service = _ai_extensions_block(shortanswer_block_data, ai_profile="gone")
+
+    with pytest.raises(RuntimeError, match="profile 'gone' does not exist"):
+        block.get_llm_response([{"role": "user", "content": "My answer"}])
+    service.run_config.assert_not_called()
+
+
+def test_ai_extensions_requires_service(shortanswer_block_data, settings):
+    """An enabled but unavailable service fails instead of falling back to a direct provider."""
+    settings.USE_AI_EXTENSIONS = True
+    block, _ = _ai_extensions_block(shortanswer_block_data)
+    block.runtime._services["ai_extensions.v1"] = None
+
+    with pytest.raises(RuntimeError, match="ai_extensions.v1 service is unavailable"):
+        block.get_llm_response([{"role": "user", "content": "My answer"}])
+
+
+def test_ai_extensions_studio_lists_profiles(shortanswer_block_data, settings):
+    """Studio offers the service's profiles instead of models."""
+    settings.USE_AI_EXTENSIONS = True
+    block, service = _ai_extensions_block(shortanswer_block_data)
+    service.get_profiles.return_value = [
+        {"slug": "grader", "description": "", "config": {}},
+        {"slug": "tutor", "description": "Socratic tutor", "config": {}},
+    ]
+
+    with patch("ai_eval.base.get_site_configuration_value", return_value=None):
+        metadata = block._studio_payload_meta()
+
+    assert metadata["field_metadata"]["model"]["choices"] == []
+    assert metadata["field_metadata"]["ai_profile"]["choices"] == [
+        {"display_name": "— Select a profile —", "value": ""},
+        {"display_name": "grader", "value": "grader"},
+        {"display_name": "tutor — Socratic tutor", "value": "tutor"},
+    ]
+    assert metadata["lock_metadata"]["use_ai_extensions"] is True
+
+
+def test_ai_extensions_validation_requires_profile_only(shortanswer_block_data, settings):
+    """With the flag, the profile is mandatory and model, key and URL are not checked."""
+    settings.USE_AI_EXTENSIONS = True
+    block, _ = _ai_extensions_block(shortanswer_block_data)
+    data = SimpleNamespace(ai_profile="", model="", model_api_key="", model_api_url="")
+
+    with patch("ai_eval.base.get_site_configuration_value", return_value=None):
+        errors, _warnings = AIEvalXBlock._collect_studio_validation_issues(block, data)
+
+    assert errors == {"ai_profile": ["AI profile field is mandatory - please select one from the dropdown."]}
+
+
+def test_custom_llm_service_takes_precedence_over_ai_extensions(shortanswer_block_data, settings):
+    """A custom LLM service keeps its own path even with the ai-extensions flag on."""
+    settings.USE_AI_EXTENSIONS = True
+    block, service = _ai_extensions_block(shortanswer_block_data)
+
+    with patch.object(block, "_is_custom_llm_service_enabled", return_value=True), \
+            patch("ai_eval.base.get_llm_response", return_value=("custom", None)) as direct_llm:
+        assert block.get_llm_response([{"role": "user", "content": "My answer"}]) == "custom"
+        assert block._studio_lock_metadata()["use_ai_extensions"] is False
+        assert not block._studio_field_choices("ai_profile")
+
+    direct_llm.assert_called_once()
+    service.run_config.assert_not_called()
+    service.get_profiles.assert_not_called()
+
+
+def test_block_without_profile_keeps_its_model_on_ai_extensions(shortanswer_block_data, settings):
+    """Blocks saved before the flag have no profile: they keep calling their model instead of failing."""
+    settings.USE_AI_EXTENSIONS = True
+    block, service = _ai_extensions_block(shortanswer_block_data, ai_profile="")
+
+    with patch("ai_eval.base.get_llm_response", return_value=("from model", None)) as direct_llm:
+        assert block.get_llm_response([{"role": "user", "content": "Hi"}], tag="t1", scored=True) == "from model"
+    direct_llm.assert_called_once()
+    service.run_config.assert_not_called()
+
+
+def test_ai_extensions_new_session_gets_earlier_turns(shortanswer_block_data, settings):
+    """A tag without a session yet (new profile, flag turned on mid-conversation) sends the earlier turns too."""
+    settings.USE_AI_EXTENSIONS = True
+    block, service = _ai_extensions_block(shortanswer_block_data)
+    messages = [
+        {"role": "system", "content": "Evaluate"}, {"role": "user", "content": "One"},
+        {"role": "assistant", "content": "Reply"}, {"role": "user", "content": "Two"},
+    ]
+
+    block.get_llm_response(messages, tag="t1")
+    block.get_llm_response([{"role": "system", "content": "Evaluate"}], tag="t1")
+
+    first_input = service.run_config.call_args_list[0].args[1]
+    assert first_input == "Conversation so far:\n\nuser: One\n\nassistant: Reply\n\nNew message:\n\nTwo"
+    assert service.run_config.call_args_list[1].args[1] == "."  # never empty on a resumed session
+
+
+def test_coach_runs_stateless_on_ai_extensions(coach_block_data, settings):
+    """The coach prompt holds the transcript, so each call stands alone and the config stays the same."""
+    settings.USE_AI_EXTENSIONS = True
+    runtime = ToyRuntime()
+    service = Mock()
+    service.get_profiles.return_value = [{"slug": "coach", "description": "", "config": {}}]
+    service.run_config.return_value = {"result": {"response": "reply"}, "session_key": None}
+    runtime._services["ai_extensions.v1"] = service
+    block = CoachAIEvalXBlock(runtime, DictFieldData({**coach_block_data, "ai_profile": "coach"}), None)
+
+    assert block._get_thread_tag("character0") is None
+    for transcript in ("first transcript", "second transcript"):
+        block.get_llm_response([{"role": "system", "content": transcript}], tag=None)
+
+    configs = [c.args[0] for c in service.run_config.call_args_list]
+    assert configs[0] == configs[1]
+    assert configs[0]["orchestrator_class"] == "DirectLLMResponse"
+    assert [c.args[1] for c in service.run_config.call_args_list] == ["first transcript", "second transcript"]
+
+
+def test_scored_standalone_call_asks_for_the_completion_format(coding_block_data, settings):
+    """Calls that stand alone use the Completion API, which takes the format as response_format."""
+    settings.USE_AI_EXTENSIONS = True
+    runtime = ToyRuntime()
+    service = Mock()
+    service.get_profiles.return_value = [{"slug": "grader", "description": "", "config": {}}]
+    service.run_config.return_value = {"result": {"response": '{"text": "Good", "score": 9}'}}
+    runtime._services["ai_extensions.v1"] = service
+    block = CodingAIEvalXBlock(runtime, DictFieldData({**coding_block_data, "ai_profile": "grader"}), None)
+
+    assert block.get_llm_response([{"role": "user", "content": "code"}], scored=True) == "Good\n\n**Score:** 9/10"
+    options = service.run_config.call_args.args[0]["processor_config"]["LLMProcessor"]["options"]
+    assert options["response_format"]["json_schema"]["schema"] == AI_EXTENSIONS_RESPONSE_FORMAT["schema"]
+
+
+def test_shortanswer_tag_follows_the_profile(shortanswer_block_data, settings):
+    """A short answer on ai-extensions tags its session by profile, so a new profile starts a new session."""
+    settings.USE_AI_EXTENSIONS = True
+    block, _ = _ai_extensions_block(shortanswer_block_data)
+    block._get_attachments = Mock(return_value=[])
+
+    with patch.object(ShortAnswerAIEvalXBlock, "get_llm_response", return_value="feedback") as llm:
+        block.get_response.__wrapped__(block, {"user_input": "My answer"})
+
+    assert llm.call_args.kwargs["tag"].startswith("ai_extensions:tutor:")
+    assert llm.call_args.kwargs["scored"] is True
+
+
+def test_no_file_uploads_on_ai_extensions(shortanswer_block_data, settings):
+    """Files are not sent to profiles, so uploads are off and Studio refuses to turn them on."""
+    settings.USE_AI_EXTENSIONS = True
+    block, _ = _ai_extensions_block(shortanswer_block_data, model=SupportedModels.GPT4O.value)
+    assert block._model_accepts_files() is False
+
+    fields = {name: getattr(block, name) for name in block.fields}  # pylint: disable=not-an-iterable
+    data = SimpleNamespace(**{**fields, "allow_learner_uploads": True, "max_file_uploads": 1})
+    with patch.object(block, "_uploads_site_enabled", return_value=True), \
+            patch("ai_eval.base.get_site_configuration_value", return_value=None):
+        errors, _warnings = block._collect_studio_validation_issues(data)
+    assert errors["allow_learner_uploads"] == ["AI profiles can't read files yet. Turn off File Upload."]
+
+
+def test_studio_import_without_ai_profile_keeps_it(shortanswer_block_data):
+    """A JSON export made before ai_profile existed still imports; the block keeps its profile."""
+    block = ShortAnswerAIEvalXBlock(
+        ToyRuntime(), DictFieldData({**shortanswer_block_data, "ai_profile": "tutor"}), None,
+    )
+    block._get_attachments = Mock(return_value=[])
+    payload = {name: getattr(block, name) for name in block.editable_fields if name != "ai_profile"}
+
+    with patch.object(ShortAnswerAIEvalXBlock, "_collect_studio_validation_issues", return_value=({}, [])), \
+            patch("ai_eval.base.get_site_configuration_value", return_value=None):
+        response = block.studio_submit.__wrapped__(block, payload)
+
+    assert response["success"] is True
+    assert block.ai_profile == "tutor"

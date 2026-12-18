@@ -81,6 +81,7 @@ export interface CoachingStudioLockMetadata {
   lock_model_api_key_initial?: boolean;
   model_key_presence?: Record<string, boolean>;
   use_custom_llm_service?: boolean;
+  use_ai_extensions?: boolean;
 }
 
 export interface EvaluationCriterion {
@@ -116,6 +117,7 @@ export interface CoachingStudioState {
   model: string;
   model_api_key: string;
   model_api_url: string;
+  ai_profile: string;
   scenario_data: ScenarioData;
   workspace_attachment_urls: string[];
   workspace_title: string;

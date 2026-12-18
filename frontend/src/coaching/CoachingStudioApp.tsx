@@ -18,6 +18,8 @@ import {
   normalizeValidationWarnings,
   notifyRuntime,
   submitStudioPayload,
+  aiProfileSchema,
+  modelSchema,
 } from "../shared/studio";
 import { XBlockRuntime } from "../shared/types";
 import {
@@ -78,8 +80,8 @@ const coachingSchema = Yup.object({
   max_attempts: Yup.mixed()
     .transform((value: unknown) => (value === null || value === undefined ? "" : value))
     .default(""),
-  model: Yup.string().ensure()
-    .required("Model field is mandatory - please select one from the dropdown."),
+  model: modelSchema,
+  ai_profile: aiProfileSchema,
   model_api_key: Yup.string().ensure(),
   model_api_url: Yup.string().ensure(),
   scenario_data: Yup.mixed()
@@ -207,6 +209,7 @@ function buildSubmitPayload(values: CoachingStudioState) {
     model: values.model || "",
     model_api_key: values.model_api_key || "",
     model_api_url: values.model_api_url || "",
+    ai_profile: values.ai_profile || "",
     scenario_data: values.scenario_data || {},
     workspace_attachment_urls: sanitizeUrlList(values.workspace_attachment_urls),
     workspace_title: values.workspace_title || "",
@@ -776,46 +779,64 @@ function GeneralSection({
   return (
     <div className="coaching-studio-section-stack">
       <SectionCard>
-        <SelectField
-          fieldName="model"
-          metadata={{
-            ...fieldMetadata.model,
-            display_name: "Model",
-          }}
-          description="Choose the LLM (Large Launguage Model)."
-          value={values.model || ""}
-          errors={validationErrors.model}
-          onChange={(nextValue) => {
-            onChange("model", nextValue);
-          }}
-        />
-        <TextInputField
-          fieldName="model_api_key"
-          metadata={{
-            ...fieldMetadata.model_api_key,
-            display_name: "API Key",
-          }}
-          description="API key for the selected LLM. Leave blank if configured by your admin."
-          value={values.model_api_key || ""}
-          errors={validationErrors.model_api_key}
-          locked={isModelApiKeyLocked(values, lockMetadata)}
-          onChange={(nextValue) => {
-            onChange("model_api_key", nextValue);
-          }}
-        />
-        <TextInputField
-          fieldName="model_api_url"
-          metadata={{
-            ...fieldMetadata.model_api_url,
-            display_name: "API URL (optional)",
-          }}
-          description="Only needed for Llama (models that don't have an official provider). Leave blank if configured globally by your admin."
-          value={values.model_api_url || ""}
-          errors={validationErrors.model_api_url}
-          onChange={(nextValue) => {
-            onChange("model_api_url", nextValue);
-          }}
-        />
+        {lockMetadata?.use_ai_extensions ? (
+          <SelectField
+            fieldName="ai_profile"
+            metadata={{
+              ...fieldMetadata.ai_profile,
+              display_name: "AI Profile",
+            }}
+            description="Choose the AI Extensions profile that answers for this component."
+            value={values.ai_profile || ""}
+            errors={validationErrors.ai_profile}
+            onChange={(nextValue) => {
+              onChange("ai_profile", nextValue);
+            }}
+          />
+        ) : (
+          <>
+            <SelectField
+              fieldName="model"
+              metadata={{
+                ...fieldMetadata.model,
+                display_name: "Model",
+              }}
+              description="Choose the LLM (Large Launguage Model)."
+              value={values.model || ""}
+              errors={validationErrors.model}
+              onChange={(nextValue) => {
+                onChange("model", nextValue);
+              }}
+            />
+            <TextInputField
+              fieldName="model_api_key"
+              metadata={{
+                ...fieldMetadata.model_api_key,
+                display_name: "API Key",
+              }}
+              description="API key for the selected LLM. Leave blank if configured by your admin."
+              value={values.model_api_key || ""}
+              errors={validationErrors.model_api_key}
+              locked={isModelApiKeyLocked(values, lockMetadata)}
+              onChange={(nextValue) => {
+                onChange("model_api_key", nextValue);
+              }}
+            />
+            <TextInputField
+              fieldName="model_api_url"
+              metadata={{
+                ...fieldMetadata.model_api_url,
+                display_name: "API URL (optional)",
+              }}
+              description="Only needed for Llama (models that don't have an official provider). Leave blank if configured globally by your admin."
+              value={values.model_api_url || ""}
+              errors={validationErrors.model_api_url}
+              onChange={(nextValue) => {
+                onChange("model_api_url", nextValue);
+              }}
+            />
+          </>
+        )}
         <NumberField
           fieldName="max_attempts"
           metadata={{

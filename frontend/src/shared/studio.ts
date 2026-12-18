@@ -1,3 +1,4 @@
+import * as Yup from "yup";
 import { getErrorMessage, postJson, RequestError } from "./request";
 import { UnknownRecord } from "./types";
 
@@ -142,3 +143,16 @@ export function notifyRuntime(
     runtime.notify(name, payload);
   }
 }
+
+// Validation context is the Studio meta, so lock_metadata says which LLM path the block uses.
+const USES_AI_EXTENSIONS = "$lock_metadata.use_ai_extensions";
+
+export const modelSchema = Yup.string().ensure().when(USES_AI_EXTENSIONS, {
+  is: true,
+  otherwise: (schema) => schema.required("Model field is mandatory - please select one from the dropdown."),
+});
+
+export const aiProfileSchema = Yup.string().ensure().when(USES_AI_EXTENSIONS, {
+  is: true,
+  then: (schema) => schema.required("AI profile field is mandatory - please select one from the dropdown."),
+});

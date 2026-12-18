@@ -1112,7 +1112,7 @@ class CoachAIEvalXBlock(LearnerUploadMixin, AIEvalXBlock):
 
     def _get_thread_tag(self, context="workspace"):
         """
-        Build provider:model:prompt_hash tag for LLM thread continuity.
+        Build provider:model:prompt_hash tag for LLM thread continuity, or None when calls keep no thread.
         """
         llm_service = get_llm_service()
         provider_tag = "custom" if isinstance(llm_service, CustomLLMService) else "default"
@@ -1140,6 +1140,9 @@ class CoachAIEvalXBlock(LearnerUploadMixin, AIEvalXBlock):
 
         prompt_hash = prompt_hasher.hexdigest()
         context = context or "workspace"
+        if self._runs_on_ai_extensions():
+            # The prompt carries the whole transcript, so every ai-extensions call stands alone, without a session.
+            return None
         return f"{provider_tag}:{self.model or ''}:{prompt_hash}:{context}"
 
     def _clear_thread_contexts(self, contexts):
@@ -1301,7 +1304,8 @@ class CoachAIEvalXBlock(LearnerUploadMixin, AIEvalXBlock):
 
         for field_name in self.editable_fields:
             if field_name not in data:
-                missing_fields.append(field_name)
+                if field_name not in self.studio_fields_added_later:
+                    missing_fields.append(field_name)
                 continue
 
             parsed_value, parse_error = self._studio_parse_json_field(
@@ -1502,6 +1506,7 @@ class CoachAIEvalXBlock(LearnerUploadMixin, AIEvalXBlock):
         message = self.get_llm_response(
             self._llm_messages(prompt, self._files_message_parts([submitted_attachments])),
             tag=self._get_thread_tag("evaluator"),
+            scored=True,
         )
         session = self._record_fragment(0, "", message, session=session, is_evaluation=True)
         session["finished"] = True

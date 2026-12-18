@@ -345,7 +345,8 @@ class CodingAIEvalXBlock(AIEvalXBlock):
         missing_fields = []
         for field_name in self.editable_fields:
             if field_name not in data:
-                missing_fields.append(field_name)
+                if field_name not in self.studio_fields_added_later:
+                    missing_fields.append(field_name)
                 continue
             field = self.fields[field_name]
             values[field_name] = field.from_json(data[field_name])
@@ -430,7 +431,7 @@ class CodingAIEvalXBlock(AIEvalXBlock):
         ]
 
         try:
-            response = self.get_llm_response(messages)
+            response = self.get_llm_response(messages, scored=True)
         except Exception as e:
             logger.error(
                 f"Failed while making LLM request using model {self.model}. Error: {e}",

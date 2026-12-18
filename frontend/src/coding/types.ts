@@ -40,6 +40,7 @@ export interface CodingStudioLockMetadata {
   lock_model_api_key_initial?: boolean;
   model_key_presence?: Record<string, boolean>;
   use_custom_llm_service?: boolean;
+  use_ai_extensions?: boolean;
 }
 
 export interface CodingStudioState {
@@ -50,6 +51,7 @@ export interface CodingStudioState {
   model: string;
   model_api_key: string;
   model_api_url: string;
+  ai_profile: string;
   question: string;
   pdf_download_allowed: boolean;
   pdf_download_title: string;

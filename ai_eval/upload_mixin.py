@@ -152,6 +152,8 @@ class LearnerUploadMixin:
         change the runtime model after the author saves. The custom LLM service
         flattens messages to a single string, so it can't take files.
         """
+        if model is None and self._runs_on_ai_extensions():
+            return False  # files are not sent to ai-extensions profiles
         model = self.model if model is None else model
         return not isinstance(get_llm_service(), CustomLLMService) and supports_pdf_input(self._resolve_model(model))
 
@@ -397,7 +399,13 @@ class LearnerUploadMixin:
                     fields.max_uploads_field,
                     _("Max File Uploads must be an integer between 1 and {ceiling}.").format(ceiling=ceiling),
                 )
-            if not self._model_accepts_files(data.model):
+            if self._use_ai_extensions() and data.ai_profile:
+                self._add_studio_validation_error(
+                    validation_errors,
+                    fields.allow_uploads_field,
+                    _("AI profiles can't read files yet. Turn off File Upload."),
+                )
+            elif not self._model_accepts_files(data.model):
                 self._add_studio_validation_error(
                     validation_errors,
                     fields.allow_uploads_field,

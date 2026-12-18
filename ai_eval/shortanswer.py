@@ -376,7 +376,8 @@ class ShortAnswerAIEvalXBlock(LearnerUploadMixin, AIEvalXBlock):
         missing_fields = []
         for field_name in self.editable_fields:
             if field_name not in data:
-                missing_fields.append(field_name)
+                if field_name not in self.studio_fields_added_later:
+                    missing_fields.append(field_name)
                 continue
             field = self.fields[field_name]
             values[field_name] = field.from_json(data[field_name])
@@ -453,6 +454,9 @@ class ShortAnswerAIEvalXBlock(LearnerUploadMixin, AIEvalXBlock):
         llm_service = get_llm_service()
         provider_tag = "custom" if isinstance(llm_service, CustomLLMService) else "default"
         current_tag = f"{provider_tag}:{self.model}:{prompt_hash}"
+        if self._runs_on_ai_extensions():
+            # A new profile starts new ai-extensions sessions, as a new model starts new threads.
+            current_tag = f"ai_extensions:{self.ai_profile}:{prompt_hash}"
 
         question_line = "" if self.hide_question else f"{self.question}.\n\n"
         system_msg = {
@@ -486,7 +490,7 @@ class ShortAnswerAIEvalXBlock(LearnerUploadMixin, AIEvalXBlock):
 
         with self._sending_attachments(message_attachments):
             try:
-                response = self.get_llm_response(messages, tag=current_tag)
+                response = self.get_llm_response(messages, tag=current_tag, scored=True)
             except Exception as e:
                 logger.error(
                     f"Failed while making LLM request using model {self.model}. Error: {e}",
@@ -518,6 +522,7 @@ class ShortAnswerAIEvalXBlock(LearnerUploadMixin, AIEvalXBlock):
         """
         if not self.allow_reset:
             raise JsonHandlerError(403, "Reset is disabled.")
+        # Dropping the ids starts new threads; ai-extensions sessions stay saved as history.
         self.thread_map = {}
         self.sessions.append([])
         self._discard_pending_uploads()

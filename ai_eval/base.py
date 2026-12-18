@@ -1,7 +1,9 @@
 """Base Xblock with AI evaluation."""
 from typing import Any, Self
 
+import copy
 import hashlib
+import json
 import logging
 import urllib.parse
 import urllib.request
@@ -26,11 +28,34 @@ from .compat import get_site_configuration_value, get_pdf_location_nav
 from .utils import DEFAULT_HTTP_TIMEOUT
 from .pdf_generator import generate_pdf, Metadata, CoachedData, CodingData, ShortAnswerData, Branding, Student, Info
 from .llm import get_llm_response, get_llm_service
-from .llm_services import DefaultLLMService
+from .llm_services import DefaultLLMService, _message_text
 from .supported_models import SupportedModels, model_maps, resolve_model
 
 
 logger = logging.getLogger(__name__)
+
+# Responses API text.format for ai-extensions evaluations: the learner sees the text and the score.
+AI_EXTENSIONS_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "name": "evaluation",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "description": "The feedback to show the learner, without the grade."},
+            "score": {"type": "integer", "description": "The grade of the learner's work, from 1 to 10."},
+        },
+        "required": ["text", "score"],
+        "additionalProperties": False,
+    },
+}
+# The same format as the Completion API's response_format, for calls that stand alone.
+AI_EXTENSIONS_COMPLETION_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {key: value for key, value in AI_EXTENSIONS_RESPONSE_FORMAT.items() if key != "type"},
+}
+# The system prompt of a call that stands alone: the block's own prompt travels in the input.
+AI_EXTENSIONS_STANDALONE_PROMPT = "Follow the instructions in the user message."
 
 
 class AttachmentDownloadError(Exception):
@@ -65,8 +90,12 @@ def _get_model_choices(block):
     The service supplies the list: the default service returns the effective model
     id per supported slot (the operator's ``<NAME>_MODEL`` override, else the code
     default); a custom LLM service returns its own catalog. If a custom service
-    returns nothing we fall back to the effective defaults.
+    returns nothing we fall back to the effective defaults; none when an ai-extensions
+    profile picks the model.
     """
+    if block._use_ai_extensions():  # pylint: disable=protected-access
+        return []
+
     # pylint: disable=protected-access
     available_models = []
 
@@ -110,7 +139,24 @@ def _get_model_choices(block):
     return [PLACEHOLDER] + [{"display_name": m, "value": m} for m in available_models]
 
 
-@XBlock.wants("settings", "user")
+def _get_profile_choices(block):
+    """Return the stored ai-extensions profiles an educator can pick for the block."""
+    if not block._use_ai_extensions():  # pylint: disable=protected-access
+        return []
+    service = block.runtime.service(block, "ai_extensions.v1")
+    if service is None:
+        return []
+    placeholder = {"display_name": "— Select a profile —", "value": ""}
+    return [placeholder] + [
+        {
+            "display_name": f"{p['slug']} — {p['description']}" if p.get("description") else p["slug"],
+            "value": p["slug"],
+        }
+        for p in service.get_profiles()
+    ]
+
+
+@XBlock.wants("settings", "user", "ai_extensions.v1")
 class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
     """
     Base class for Xblocks with AI evaluation
@@ -144,6 +190,13 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         default="",
         values_provider=_get_model_choices,
     )
+    ai_profile = String(
+        display_name=_("AI profile"),
+        help=_("Select the AI Extensions profile that answers for this component."),
+        scope=Scope.settings,
+        default="",
+        values_provider=_get_profile_choices,
+    )
     thread_map = Dict(
         help=_("Map of provider thread IDs keyed by tag"),
         default={},
@@ -171,9 +224,13 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         scope=Scope.settings,
     )
 
+    # Fields added after Studio exports already existed: a payload without one keeps the current value.
+    studio_fields_added_later = frozenset({"ai_profile"})
+
     editable_fields = (
         "display_name",
         "model",
+        "ai_profile",
         "model_api_key",
         "model_api_url",
         "pdf_download_allowed",
@@ -452,6 +509,14 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
             return self._is_truthy(site_value)
         return self._is_truthy(self._get_settings().get("USE_CUSTOM_LLM_SERVICE"))
 
+    def _use_ai_extensions(self) -> bool:
+        """Route LLM calls through ai-extensions profiles; a custom LLM service keeps its own path."""
+        return bool(getattr(settings, "USE_AI_EXTENSIONS", False)) and not self._is_custom_llm_service_enabled()
+
+    def _runs_on_ai_extensions(self) -> bool:
+        """Whether LLM calls go to the block's profile; a block saved without one keeps using its model."""
+        return self._use_ai_extensions() and bool(self.ai_profile)
+
     def should_lock_model_api_key_field(self, obj: Self = None) -> bool:
         """
         Lock model API key field when custom LLM service is enabled or key is globally provided.
@@ -490,6 +555,7 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         """
         return {
             "use_custom_llm_service": self._is_custom_llm_service_enabled(),
+            "use_ai_extensions": self._use_ai_extensions(),
             "initial_model": self.model or "",
             "model_key_presence": self._get_model_key_presence_map(),
             "lock_model_api_key_initial": self.should_lock_model_api_key_field(),
@@ -612,6 +678,16 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
             warning_msg = cache.get(cache_key)
             if warning_msg:
                 self._add_studio_validation_warning(validation_warnings, warning_msg)
+
+        if self._use_ai_extensions():
+            # The profile carries model, key and URL; the block's own values are ignored.
+            if not data.ai_profile:
+                self._add_studio_validation_error(
+                    validation_errors,
+                    "ai_profile",
+                    _("AI profile field is mandatory - please select one from the dropdown."),
+                )
+            return validation_errors, validation_warnings
 
         if not data.model:
             self._add_studio_validation_error(
@@ -761,10 +837,15 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
         """
         return self._resolve_model(self.model)
 
-    def get_llm_response(self, messages, tag: str | None = None):
+    def get_llm_response(self, messages, tag: str | None = None, scored: bool = False):
         """
         Call the shared LLM entrypoint and return only the response text.
+
+        ``scored`` marks an evaluation: an ai-extensions profile then answers with a text and a score.
         """
+        if self._runs_on_ai_extensions():
+            return self._get_ai_extensions_response(messages, tag, scored)
+
         prior_thread_id = None
         if tag:
             try:
@@ -784,6 +865,69 @@ class AIEvalXBlock(StudioEditableXBlockMixin, XBlock):
             tm[tag] = new_thread_id
             self.thread_map = tm
         return text
+
+    def _get_ai_extensions_response(self, messages, tag: str | None, scored: bool) -> str:
+        """
+        Run the block's ai-extensions profile with the block's prompt in place of the profile's.
+
+        The config must not change from call to call: the service keeps one inline profile per distinct config.
+        So learner content always travels in the input, never in the prompt.
+        """
+        service = self.runtime.service(self, "ai_extensions.v1")
+        if service is None:
+            raise RuntimeError("USE_AI_EXTENSIONS is enabled, but the ai_extensions.v1 service is unavailable.")
+        config = next((p["config"] for p in service.get_profiles() if p["slug"] == self.ai_profile), None)
+        if config is None:
+            raise RuntimeError(f"The ai-extensions profile '{self.ai_profile}' does not exist.")
+        config = copy.deepcopy(config)  # edited below; the listed profile stays as the service gave it
+        llm_config = config.setdefault("processor_config", {}).setdefault("LLMProcessor", {})
+        llm_config.pop("prompt_template", None)  # it would win over the block's prompt
+        # Stream is off so the response format is not dropped when LiteLLM falls back to the Completion API.
+        llm_config["stream"] = False
+        system_text = next((_message_text(m) for m in messages if m.get("role") == "system"), "")
+        turns = [m for m in messages if m.get("role") != "system"]
+        user_input = _message_text(turns[-1]) if turns else ""
+        session_key = (self.thread_map or {}).get(tag) if tag else None
+
+        if tag:
+            # The session resumes the thread, so only the newest user message is sent. A tagged prompt holds no
+            # learner content: it stays the same for the whole conversation.
+            config["orchestrator_class"] = "ThreadedLLMResponse"
+            llm_config["function"] = "chat_with_context"
+            llm_config["prompt"] = system_text
+            if session_key is None and turns[:-1]:
+                # A new session (new profile, or the flag turned on mid-conversation) gets the earlier turns too.
+                earlier = "\n\n".join(f"{m.get('role')}: {_message_text(m)}" for m in turns[:-1])
+                user_input = f"Conversation so far:\n\n{earlier}\n\nNew message:\n\n{user_input}"
+            # An empty input on a resumed session returns its history instead of calling the model.
+            user_input = user_input or "."
+            response_format = {"text": {"format": AI_EXTENSIONS_RESPONSE_FORMAT}}  # Responses API
+        else:
+            # A call that stands alone, without a session: the prompt may hold learner content (the coach puts the
+            # transcript in it), so it goes in the input.
+            config["orchestrator_class"] = "DirectLLMResponse"
+            llm_config["function"] = "call_with_custom_prompt"
+            llm_config["prompt"] = AI_EXTENSIONS_STANDALONE_PROMPT
+            user_input = "\n\n".join(text for text in (system_text, user_input) if text) or "."
+            response_format = {"response_format": AI_EXTENSIONS_COMPLETION_FORMAT}  # Completion API
+        if scored:
+            llm_config["options"] = {**(llm_config.get("options") or {}), **response_format}
+
+        # get_profiles hands the config out without credentials; base_profile has the service restore them.
+        result = service.run_config(config, user_input, session_key=session_key, base_profile=self.ai_profile)
+        if tag and result.get("session_key"):
+            self.thread_map = {**(self.thread_map or {}), tag: result["session_key"]}
+        response = result.get("result")
+        text = response.get("response", "") if isinstance(response, dict) else str(response or "")
+        if not scored:
+            return text
+        try:
+            answer = json.loads(text)
+        except ValueError:
+            return text  # a model that ignores the format still gets its answer shown
+        if not isinstance(answer, dict) or "text" not in answer:
+            return text
+        return f"{answer['text']}\n\n**Score:** {answer.get('score')}/10"
 
     def get_pdf_logo(self) -> str:
         """

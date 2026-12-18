@@ -7,7 +7,7 @@ import {
 } from "@openedx/paragon";
 import { JSONImporter } from "../shared/JSONImporter";
 import { RequestError } from "../shared/request";
-import { FieldErrors, FieldHelp } from "../shared/StudioFormFields";
+import { AIProfileField, FieldErrors, FieldHelp } from "../shared/StudioFormFields";
 import { StudioEditorLayout } from "../shared/StudioEditorLayout";
 import { StudioEditorTitle } from "../shared/StudioEditorTitle";
 import { StudioValidationSummary } from "../shared/StudioValidationSummary";
@@ -22,6 +22,8 @@ import {
   notifyRuntime,
   submitStudioPayload,
   ValidationErrors,
+  aiProfileSchema,
+  modelSchema,
 } from "../shared/studio";
 import {
   StudioFieldMetadata, XBlockElementLike, XBlockRuntime,
@@ -56,8 +58,8 @@ export const shortAnswerSchema = Yup.object({
       "max responses must be an integer between 1 and 30",
       (value) => isIntegerBetween(value, 1, 30),
     ),
-  model: Yup.string().ensure()
-    .required("Model field is mandatory - please select one from the dropdown."),
+  model: modelSchema,
+  ai_profile: aiProfileSchema,
   model_api_key: Yup.string().ensure(),
   model_api_url: Yup.string().ensure(),
   show_display_name: Yup.boolean(),
@@ -93,6 +95,7 @@ function buildSubmitPayload(values: ShortAnswerStudioState) {
     model: values.model || "",
     model_api_key: values.model_api_key || "",
     model_api_url: values.model_api_url || "",
+    ai_profile: values.ai_profile || "",
     show_display_name: values.show_display_name,
     question: values.question || "",
     hide_question: Boolean(values.hide_question),
@@ -235,58 +238,71 @@ function ShortAnswerSettingsForm({
         <FieldHelp metadata={fieldMetadata.show_display_name} />
       </Form.Group>
 
-      <Form.Group controlId="xb-field-edit-model" isInvalid={Boolean(validationErrors.model)}>
-        <Form.Label>{fieldMetadata.model?.display_name || "model"}</Form.Label>
-        <Form.Control
-          as="select"
-          value={values.model || ""}
-          onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
-            onChange("model", event.target.value);
-          }}
-        >
-          {modelChoices.map((choice, index) => (
-            <option key={String(index)} value={choice.value || ""}>
-              {choice.display_name || choice.value || ""}
-            </option>
-          ))}
-        </Form.Control>
-        <FieldErrors errors={validationErrors.model} />
-        <FieldHelp metadata={fieldMetadata.model} />
-      </Form.Group>
-
-      <Form.Group
-        controlId="xb-field-edit-model_api_key"
-        isInvalid={Boolean(validationErrors.model_api_key)}
-        className={modelApiKeyLocked ? "ai-eval-locked-entry" : undefined}
-      >
-        <Form.Label>
-          {fieldMetadata.model_api_key?.display_name || "model_api_key"}
-          {modelApiKeyLocked ? <span className="ai-eval-lock-badge"> (Locked by admin)</span> : null}
-        </Form.Label>
-        <Form.Control
-          type="text"
-          disabled={modelApiKeyLocked}
-          value={values.model_api_key || ""}
-          onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-            onChange("model_api_key", event.target.value);
+      {lockMetadata?.use_ai_extensions ? (
+        <AIProfileField
+          metadata={fieldMetadata.ai_profile}
+          value={values.ai_profile || ""}
+          errors={validationErrors.ai_profile}
+          onChange={(nextValue) => {
+            onChange("ai_profile", nextValue);
           }}
         />
-        <FieldErrors errors={validationErrors.model_api_key} />
-        <FieldHelp metadata={fieldMetadata.model_api_key} />
-      </Form.Group>
+      ) : (
+        <>
+          <Form.Group controlId="xb-field-edit-model" isInvalid={Boolean(validationErrors.model)}>
+            <Form.Label>{fieldMetadata.model?.display_name || "model"}</Form.Label>
+            <Form.Control
+              as="select"
+              value={values.model || ""}
+              onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
+                onChange("model", event.target.value);
+              }}
+            >
+              {modelChoices.map((choice, index) => (
+                <option key={String(index)} value={choice.value || ""}>
+                  {choice.display_name || choice.value || ""}
+                </option>
+              ))}
+            </Form.Control>
+            <FieldErrors errors={validationErrors.model} />
+            <FieldHelp metadata={fieldMetadata.model} />
+          </Form.Group>
 
-      <Form.Group controlId="xb-field-edit-model_api_url" isInvalid={Boolean(validationErrors.model_api_url)}>
-        <Form.Label>{fieldMetadata.model_api_url?.display_name || "model_api_url"}</Form.Label>
-        <Form.Control
-          type="text"
-          value={values.model_api_url || ""}
-          onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-            onChange("model_api_url", event.target.value);
-          }}
-        />
-        <FieldErrors errors={validationErrors.model_api_url} />
-        <FieldHelp metadata={fieldMetadata.model_api_url} />
-      </Form.Group>
+          <Form.Group
+            controlId="xb-field-edit-model_api_key"
+            isInvalid={Boolean(validationErrors.model_api_key)}
+            className={modelApiKeyLocked ? "ai-eval-locked-entry" : undefined}
+          >
+            <Form.Label>
+              {fieldMetadata.model_api_key?.display_name || "model_api_key"}
+              {modelApiKeyLocked ? <span className="ai-eval-lock-badge"> (Locked by admin)</span> : null}
+            </Form.Label>
+            <Form.Control
+              type="text"
+              disabled={modelApiKeyLocked}
+              value={values.model_api_key || ""}
+              onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                onChange("model_api_key", event.target.value);
+              }}
+            />
+            <FieldErrors errors={validationErrors.model_api_key} />
+            <FieldHelp metadata={fieldMetadata.model_api_key} />
+          </Form.Group>
+
+          <Form.Group controlId="xb-field-edit-model_api_url" isInvalid={Boolean(validationErrors.model_api_url)}>
+            <Form.Label>{fieldMetadata.model_api_url?.display_name || "model_api_url"}</Form.Label>
+            <Form.Control
+              type="text"
+              value={values.model_api_url || ""}
+              onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                onChange("model_api_url", event.target.value);
+              }}
+            />
+            <FieldErrors errors={validationErrors.model_api_url} />
+            <FieldHelp metadata={fieldMetadata.model_api_url} />
+          </Form.Group>
+        </>
+      )}
 
       <Form.Group controlId="xb-field-edit-hide_question">
         <Form.Checkbox

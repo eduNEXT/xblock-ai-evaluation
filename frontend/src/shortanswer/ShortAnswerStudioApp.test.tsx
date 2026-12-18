@@ -19,6 +19,7 @@ const INITIAL_STATE: ShortAnswerStudioState = {
   model: "gpt-4o",
   model_api_key: "",
   model_api_url: "",
+  ai_profile: "",
   question: "What did you learn?",
   hide_question: false,
   pdf_download_allowed: false,
@@ -96,6 +97,35 @@ describe("ShortAnswerStudioApp", () => {
     expect(screen.getByRole("button", { name: "Edit component name" })).toBeInTheDocument();
     expect(screen.queryByDisplayValue("Short Answer with AI Evaluation")).not.toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Show Component Name" })).toBeInTheDocument();
+  });
+
+  it("replaces the model fields with a required profile picker under AI Extensions", async () => {
+    const fetchMock = mockSuccessfulSave();
+    const user = userEvent.setup();
+    render(<ShortAnswerStudioApp payload={makePayload({ model: "" }, {
+      field_metadata: {
+        ...FIELD_METADATA,
+        ai_profile: {
+          display_name: "AI profile",
+          choices: [{ value: "", display_name: "— Select a profile —" }, { value: "tutor", display_name: "tutor" }],
+        },
+      },
+      lock_metadata: { use_ai_extensions: true },
+    })} />);
+
+    expect(screen.queryByRole("combobox", { name: "AI Model" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Chosen model API Key")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("AI profile field is mandatory - please select one from the dropdown."))
+      .toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "AI profile" }), "tutor");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(submittedBody(fetchMock)).toEqual(expect.objectContaining({ ai_profile: "tutor", model: "" }));
   });
 
   it("saves the name edited in the heading", async () => {
